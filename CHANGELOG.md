@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `RELEASING.md` (release checklist) and `scripts/check_versions.sh`, run by
+  the new `Versions` workflow to keep `setup.py`, `__version__` and this
+  changelog in agreement.
+
 ## [1.0.0] - 2026-12-01
 
 First tagged release. Earlier, untagged 0.1.0 builds were only ever installed
