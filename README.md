@@ -63,8 +63,12 @@ pip install .
 ### Development Installation
 
 ```bash
-pip install -e .
+pip install -e . -r requirements-dev.txt
+python -m pytest tests/
 ```
+
+The tests run offline against real H100 evidence and the matching RIMs and
+NRAS response checked in under `tests/data/` (see its README).
 
 ### Uninstallation
 

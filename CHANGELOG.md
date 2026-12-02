@@ -8,9 +8,19 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- A test suite (`tests/`, 183 tests) covering NRAS token verification, claims
+  parsing, policy rules, the `verify_gpu_evidence` / `verify_gpu_attestation`
+  entry points, the NRAS client, the CLI and the whole local verification
+  pipeline. It runs offline against real NVIDIA H100 NVL evidence with its
+  driver and VBIOS RIMs, NRAS response and JWKS (`tests/data/h100_nvl/`), and
+  CI runs it on Python 3.10 to 3.14 (`Python Tests` workflow).
 - `RELEASING.md` (release checklist) and `scripts/check_versions.sh`, run by
-  the new `Versions` workflow to keep `setup.py`, `__version__` and this
-  changelog in agreement.
+  CI to keep `setup.py`, `__version__` and this changelog in agreement.
+
+### Fixed
+
+- `verify_gpu_evidence` reports an evidence envelope whose JSON is not an
+  object as invalid instead of raising `AttributeError`.
 
 ## [1.0.0] - 2026-12-01
 
