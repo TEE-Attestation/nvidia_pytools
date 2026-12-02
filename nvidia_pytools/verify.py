@@ -165,6 +165,8 @@ def _parse_evidence_envelope(
         gpu_envelope = json.loads(gpu_envelope_raw)
     except json.JSONDecodeError as e:
         return None, f"GPU {device_index}: invalid evidence JSON: {e}"
+    if not isinstance(gpu_envelope, dict):
+        return None, f"GPU {device_index}: invalid evidence JSON: expected an object"
 
     # Validate required fields
     missing_fields = [
