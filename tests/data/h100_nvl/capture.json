@@ -1,0 +1,46 @@
+{
+  "created": "2026-12-02T13:59:35+00:00",
+  "nonce": "874d0a1fff4eeb5e1dc4e6704d9fc61f5815cd62ee81ea38724b1baa0ed5b628",
+  "arch": "HOPPER",
+  "gpu_count": 1,
+  "backend": "nvidia-ml-py",
+  "backend_version": "13.615.71",
+  "host": {
+    "gpus": [
+      {
+        "name": "NVIDIA H100 NVL",
+        "driver_version": "610.57.04",
+        "vbios_version": "96.00.9F.00.02",
+        "cert_chain_length": 5,
+        "report_size": 4129
+      }
+    ],
+    "cc_state": {
+      "environment": 2,
+      "cc_feature": 1,
+      "devtools_mode": 0
+    },
+    "nvml_archs": [
+      "HOPPER"
+    ]
+  },
+  "collateral": {
+    "nvidia_pytools_version": "1.0.0",
+    "fetched": "2026-12-02T14:22:11+00:00",
+    "gpus": [
+      {
+        "device_index": 0,
+        "driver_rim_id": "NV_GPU_DRIVER_GH100_610.57.04",
+        "vbios_rim_id": "NV_GPU_VBIOS_1010_0210_886_96009F0002",
+        "local_verification": "pass",
+        "claims": {
+          "hwmodel": "GH100 A01 GSP BROM",
+          "driver_version": "610.57.04",
+          "vbios_version": "96.00.9F.00.02",
+          "measres": "success"
+        }
+      }
+    ],
+    "nras_verification": "pass"
+  }
+}
