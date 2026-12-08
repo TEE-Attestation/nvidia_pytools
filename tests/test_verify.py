@@ -78,7 +78,10 @@ class TestEnvelope:
         [
             ("", "empty evidence"),
             (base64.b64encode(b"not json").decode(), "invalid evidence JSON"),
-            (base64.b64encode(b"[1, 2]").decode(), "invalid evidence JSON: expected an object"),
+            (
+                base64.b64encode(b"[1, 2]").decode(),
+                "invalid evidence JSON: expected an object",
+            ),
             (base64.b64encode(b"{}").decode(), "missing fields"),
         ],
     )
@@ -91,7 +94,9 @@ class TestEnvelope:
     @pytest.mark.parametrize("field", ["arch", "certificate", "evidence", "nonce"])
     def test_each_field_is_required(self, h100, backend, field):
         for value in (None, ""):
-            ok, claims, error = verify_gpu_evidence(h100.envelope_with(**{field: value}))
+            ok, claims, error = verify_gpu_evidence(
+                h100.envelope_with(**{field: value})
+            )
             assert (ok, claims) == (False, None)
             assert error == f"GPU 0: missing fields: ['{field}']"
         assert backend["calls"] == []
@@ -103,7 +108,11 @@ class TestEnvelope:
 
     def test_unknown_mode(self, h100, backend):
         ok, claims, error = verify_gpu_evidence(h100.envelope_b64, mode="cloud")
-        assert (ok, claims, error) == (False, None, "GPU 0: unknown verification mode 'cloud'")
+        assert (ok, claims, error) == (
+            False,
+            None,
+            "GPU 0: unknown verification mode 'cloud'",
+        )
         assert backend["calls"] == []
 
     def test_local_mode_dispatches_to_local_verify(self, h100, backend, monkeypatch):
@@ -121,11 +130,15 @@ class TestEnvelope:
 
 class TestNonceFreshness:
     def test_matching_nonce_is_case_insensitive(self, h100, backend):
-        ok, _, _ = verify_gpu_evidence(h100.envelope_b64, expected_nonce=h100.nonce.upper())
+        ok, _, _ = verify_gpu_evidence(
+            h100.envelope_b64, expected_nonce=h100.nonce.upper()
+        )
         assert ok and len(backend["calls"]) == 1
 
     def test_stale_nonce_is_rejected_before_any_backend_call(self, h100, backend):
-        ok, claims, error = verify_gpu_evidence(h100.envelope_b64, expected_nonce="00" * 32)
+        ok, claims, error = verify_gpu_evidence(
+            h100.envelope_b64, expected_nonce="00" * 32
+        )
         assert (ok, claims) == (False, None)
         assert error == "GPU 0: evidence nonce does not match expected nonce"
         assert backend["calls"] == []
@@ -135,7 +148,7 @@ class TestNonceFreshness:
         assert ok
 
 
-class TestPolicyAsFinalArbiter:
+class TestPolicyOnlyTightens:
     def test_policy_pass(self, h100, backend):
         ok, claims, error = verify_gpu_evidence(
             h100.envelope_b64, policy=policy_requiring(measres="success")
@@ -147,21 +160,79 @@ class TestPolicyAsFinalArbiter:
             h100.envelope_b64, policy=policy_requiring(measres="fail")
         )
         assert not ok and claims is OK_CLAIMS
-        assert error.startswith("GPU 0: policy validation failed: Detached claim 'measres'")
+        assert error.startswith(
+            "GPU 0: policy validation failed: Detached claim 'measres'"
+        )
 
     def test_backend_failure_without_policy(self, h100, backend):
-        backend["result"] = (False, OK_CLAIMS, "GPU 0: NRAS attestation result is false")
-        ok, claims, error = verify_gpu_evidence(h100.envelope_b64)
-        assert (ok, claims, error) == (False, OK_CLAIMS, "GPU 0: NRAS attestation result is false")
-
-    def test_policy_overrides_backend_verdict_when_claims_exist(self, h100, backend):
-        # Documented behaviour: claims are returned even when the backend says
-        # no so that a relying-party policy makes the final decision.
-        backend["result"] = (False, OK_CLAIMS, "GPU 0: NRAS attestation result is false")
-        ok, claims, error = verify_gpu_evidence(
-            h100.envelope_b64, policy=policy_requiring(measres="success")
+        backend["result"] = (
+            False,
+            OK_CLAIMS,
+            "GPU 0: NRAS attestation result is false",
         )
-        assert (ok, claims, error) == (True, OK_CLAIMS, None)
+        ok, claims, error = verify_gpu_evidence(h100.envelope_b64)
+        assert (ok, claims, error) == (
+            False,
+            OK_CLAIMS,
+            "GPU 0: NRAS attestation result is false",
+        )
+
+    def test_policy_cannot_override_a_failed_verdict(self, h100, backend):
+        # The backend said no (NRAS overall result false, measurement
+        # mismatch, revoked chain...). A policy that happens to be satisfied
+        # by the claims must not turn that into a pass; the backend's error
+        # is reported and the claims stay available for logging.
+        backend["result"] = (
+            False,
+            OK_CLAIMS,
+            "GPU 0: NRAS attestation result is false",
+        )
+        ok, claims, error = verify_gpu_evidence(
+            h100.envelope_b64, policy=policy_requiring(hwmodel="GH100")
+        )
+        assert (ok, claims, error) == (
+            False,
+            OK_CLAIMS,
+            "GPU 0: NRAS attestation result is false",
+        )
+
+    def test_failed_verdict_is_reported_before_a_failing_policy(self, h100, backend):
+        backend["result"] = (
+            False,
+            OK_CLAIMS,
+            "GPU 0: measurement mismatch at indices [8]",
+        )
+        ok, claims, error = verify_gpu_evidence(
+            h100.envelope_b64, policy=policy_requiring(measres="fail")
+        )
+        assert (ok, claims, error) == (
+            False,
+            OK_CLAIMS,
+            "GPU 0: measurement mismatch at indices [8]",
+        )
+
+    def test_local_backend_failure_is_final_too(self, h100, backend, monkeypatch):
+        failed = GpuClaims(
+            raw_claims=good_gpu_claims(measres="fail", secboot=None, dbgstat=None),
+            raw_overall_claims={"x-nvidia-overall-att-result": False},
+        )
+        monkeypatch.setattr(
+            "nvidia_pytools.local.local_verify",
+            lambda **kwargs: (
+                False,
+                failed,
+                "GPU 0: measurement mismatch at indices [8]",
+            ),
+        )
+        ok, claims, error = verify_gpu_evidence(
+            h100.envelope_b64, mode=MODE_LOCAL, policy=policy_requiring(hwmodel="GH100")
+        )
+        assert (ok, claims, error) == (
+            False,
+            failed,
+            "GPU 0: measurement mismatch at indices [8]",
+        )
+        assert backend["calls"] == []
 
     def test_no_claims_means_failure_even_with_policy(self, h100, backend):
         backend["result"] = (False, None, "GPU 0: NRAS error: boom")
@@ -195,7 +266,9 @@ class TestMultipleGpus:
         assert len(backend["calls"]) == 1
 
     def test_expected_nonce_applies_to_every_gpu(self, h100, backend):
-        ok, _, error = verify_gpu_attestation(self.entries(h100, 0, 1), expected_nonce="11" * 32)
+        ok, _, error = verify_gpu_attestation(
+            self.entries(h100, 0, 1), expected_nonce="11" * 32
+        )
         assert not ok and error == "GPU 0: evidence nonce does not match expected nonce"
 
     def test_empty_list(self, backend):
@@ -266,7 +339,9 @@ class TestRemoteVerify:
         assert ok and claims.attestation_report_signature_verified is True
 
     def test_nras_rejects_evidence(self, h100, nras):
-        nras["response"] = ValueError("NRAS attestation failed (HTTP 400): bad evidence")
+        nras["response"] = ValueError(
+            "NRAS attestation failed (HTTP 400): bad evidence"
+        )
         ok, claims, error = self.call(h100)
         assert (ok, claims) == (False, None)
         assert error == "GPU 0: NRAS attestation failed (HTTP 400): bad evidence"
@@ -290,7 +365,9 @@ class TestRemoteVerify:
         assert "token verification failed" in error
 
     def test_overall_result_false_returns_claims(self, h100, nras, signer, monkeypatch):
-        monkeypatch.setattr("nvidia_pytools.token_verification.fetch_nras_jwks", lambda: signer.jwks)
+        monkeypatch.setattr(
+            "nvidia_pytools.token_verification.fetch_nras_jwks", lambda: signer.jwks
+        )
         nras["response"] = signer.response(
             h100.nonce, [good_gpu_claims(measres="fail")], overall_result=False
         )
@@ -299,11 +376,16 @@ class TestRemoteVerify:
         assert claims.measres == "fail" and claims.overall_att_result is False
 
     def test_missing_device_token(self, h100, nras, signer, monkeypatch):
-        monkeypatch.setattr("nvidia_pytools.token_verification.fetch_nras_jwks", lambda: signer.jwks)
+        monkeypatch.setattr(
+            "nvidia_pytools.token_verification.fetch_nras_jwks", lambda: signer.jwks
+        )
         nras["response"] = signer.response(h100.nonce, [good_gpu_claims()])
         ok, claims, error = self.call(h100, device_index=1)
         assert (ok, claims) == (False, None)
-        assert error == "GPU 1: failed to parse NRAS claims: No detached claims found for GPU-1"
+        assert (
+            error
+            == "GPU 1: failed to parse NRAS claims: No detached claims found for GPU-1"
+        )
 
 
 # --------------------------------------------------------------------------- #
@@ -336,8 +418,12 @@ class TestNrasClient:
         return fake
 
     def test_attest_gpu_request_shape(self, h100, session):
-        evidence_list = [{"evidence": h100.evidence_b64, "certificate": h100.certificate_b64}]
-        result = attest_gpu(nonce=h100.nonce, arch="HOPPER", evidence_list=evidence_list)
+        evidence_list = [
+            {"evidence": h100.evidence_b64, "certificate": h100.certificate_b64}
+        ]
+        result = attest_gpu(
+            nonce=h100.nonce, arch="HOPPER", evidence_list=evidence_list
+        )
         assert result == [["JWT", "x"], {}]
         ((method, url, kwargs),) = session.calls
         assert (method, url) == ("POST", fetch.NRAS_GPU_ATTEST_URL)
@@ -396,7 +482,9 @@ class TestCli:
         return e.value.code
 
     def test_pass(self, evidence_file, backend, monkeypatch, h100):
-        assert self.run(monkeypatch, evidence_file, "--nonce", h100.nonce, "--quiet") == 0
+        assert (
+            self.run(monkeypatch, evidence_file, "--nonce", h100.nonce, "--quiet") == 0
+        )
         assert backend["calls"][0]["nonce"] == h100.nonce
 
     def test_fail(self, evidence_file, backend, monkeypatch):
@@ -415,6 +503,27 @@ class TestCli:
         )
         assert self.run(monkeypatch, evidence_file, "-p", str(policy), "--quiet") == 1
 
+    def test_policy_does_not_rescue_a_failed_verification(
+        self, evidence_file, backend, monkeypatch, tmp_path
+    ):
+        backend["result"] = (
+            False,
+            OK_CLAIMS,
+            "GPU 0: NRAS attestation result is false",
+        )
+        policy = tmp_path / "policy.json"
+        policy.write_text(
+            json.dumps(
+                {
+                    "version": "4.0",
+                    "authorization-rules": {"detached-claims": {"hwmodel": "GH100"}},
+                }
+            )
+        )
+        assert self.run(monkeypatch, evidence_file, "-p", str(policy), "--quiet") == 1
+
     def test_stale_nonce(self, evidence_file, backend, monkeypatch):
-        assert self.run(monkeypatch, evidence_file, "--nonce", "00" * 32, "--quiet") == 1
+        assert (
+            self.run(monkeypatch, evidence_file, "--nonce", "00" * 32, "--quiet") == 1
+        )
         assert backend["calls"] == []

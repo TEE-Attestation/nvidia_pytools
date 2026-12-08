@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- `verify_gpu_evidence` (and so `nvidia-verify -p`) no longer lets a policy
+  override a failed verification. Since the local-attestation refactor, a
+  policy that was satisfied by the returned claims turned an NRAS overall
+  result of `false`, a measurement mismatch or a revoked certificate chain
+  into a pass; the policy can now only tighten the backend's verdict. TAS was
+  not affected: it verifies without a policy and applies its policy to the
+  claims separately.
+
 ### Added
 
 - A test suite (`tests/`, 183 tests) covering NRAS token verification, claims

@@ -226,8 +226,9 @@ def local_verify(
     Returns:
         Tuple of ``(is_verified, claims, error_message)``.
 
-        ``claims`` is returned even when ``is_verified`` is ``False`` so a
-        relying-party policy can make the final decision. It is ``None`` only on
+        ``claims`` is returned even when ``is_verified`` is ``False`` so the
+        caller can log them or apply a policy that explains the failure. It is
+        ``None`` only on
         a hard failure where no meaningful claim set can be produced (unsupported
         arch, unparseable report, bad outer signature, un-anchorable cert chain,
         or a RIM that cannot be fetched/parsed/version-matched).
