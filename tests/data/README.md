@@ -20,6 +20,7 @@ and the NRAS JWKS endpoint.
 | `rims/NV_GPU_VBIOS_1010_0210_886_96009F0002.xml` | VBIOS RIM, unmodified |
 | `nras/response.json` | NRAS v4 response for this evidence and nonce: `[["JWT", <overall EAT>], {"GPU-0": <detached EAT>}]` |
 | `nras/jwks.json` | The NRAS JWKS entry that signed those tokens (trimmed from the full key set) |
+| `ocsp/responses.json` | NVIDIA's OCSP responses (DER, base64) for every certificate the local verifier checks: the device chain with the leaf skipped and both RIM signing chains, keyed by certificate serial. All were requested with the same nonce (`nonce`, the first 16 bytes of the attestation nonce) at `recorded_at`, so the tests replay them with that nonce and clock. Each is signed by a delegated responder certificate issued by the subject's issuer; the responses are valid for 24 hours and the responder certificates until 2028/2029. |
 | `capture.json` | Capture metadata, including the verification results at capture time |
 
 Facts the tests pin (all read from the files above):
@@ -39,12 +40,13 @@ Facts the tests pin (all read from the files above):
   enforce, so the saved response stays verifiable.
 
 Both verification paths pass against this fixture with nvidia_pytools 1.0.0
-(see `capture.json`). The tests never reach the network: the NRAS and RIM
-fetches are replaced by these files and OCSP is stubbed.
+(see `capture.json`). The tests never reach the network: the NRAS, RIM and
+OCSP fetches are replaced by these files.
 
 To refresh (new driver/VBIOS, or a Blackwell fixture): inside a CC guest, read
 the certificate chain and a report for a fresh nonce through NVML as above,
 build the envelope, then fetch the two RIMs whose IDs
 `nvidia_pytools.get_collateral_refs` derives from it, post the same evidence
-and nonce to NRAS, save the response and the signing key from the JWKS, and
-replace the directory.
+and nonce to NRAS, save the response and the signing key from the JWKS, ask
+`https://ocsp.ndis.nvidia.com` about each certificate pair with one fixed
+nonce (`check_single_cert_ocsp` shows the request), and replace the directory.
