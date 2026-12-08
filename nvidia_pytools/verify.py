@@ -63,8 +63,12 @@ def verify_gpu_evidence(
 
     Returns:
         Tuple of (is_verified, claims, error_message):
-            - is_verified: True if attestation and policy checks pass
-            - claims: GpuClaims if verification succeeded, None otherwise
+            - is_verified: True only when the verification backend accepted
+              the evidence and the policy, if one is given, is satisfied. A
+              policy can only tighten the verdict, never override a failed
+              verification.
+            - claims: GpuClaims whenever the backend produced them, also on
+              failure so the caller can log or inspect them; None otherwise
             - error_message: Error string on failure, None on success
     """
     nvidia_logging.log_function_entry("verify_gpu_evidence", device_index=device_index)
@@ -116,7 +120,10 @@ def verify_gpu_evidence(
     if claims is None:
         return False, None, error
 
-    # Step 4: Policy validation
+    if not ok:
+        return False, claims, error
+
+    # Step 4: Policy validation (can only tighten the backend's verdict)
     if policy is not None:
         try:
             policy.validate_claims(claims)
@@ -130,12 +137,6 @@ def verify_gpu_evidence(
                 f"GPU {device_index}: policy validation failed: {e}",
             )
         nvidia_logging.log_verification_step("Policy validation", "PASS", log=logger)
-        logger.info(f"GPU {device_index} ({arch}): verification successful (policy)")
-        nvidia_logging.log_function_exit("verify_gpu_evidence", "verified")
-        return True, claims, None
-
-    if not ok:
-        return False, claims, error
 
     logger.info(f"GPU {device_index} ({arch}): verification successful")
     nvidia_logging.log_function_exit("verify_gpu_evidence", "verified")
