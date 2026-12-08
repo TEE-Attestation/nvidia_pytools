@@ -15,6 +15,12 @@ All notable changes to this project are documented here. The format follows
   into a pass; the policy can now only tighten the backend's verdict. TAS was
   not affected: it verifies without a policy and applies its policy to the
   claims separately.
+- NRAS token verification checks the `eat_nonce` of every per-GPU token, not
+  only the overall token's; requires the issuer to be exactly
+  `https://nras.attestation.nvidia.com` instead of any prefix of it; rejects
+  a malformed expected nonce and a response without device tokens up front;
+  and reports signed-but-malformed `submods` / `eat_nonce` values as
+  `TokenVerificationError` instead of raising `AttributeError`.
 
 ### Added
 

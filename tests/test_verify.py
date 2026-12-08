@@ -354,7 +354,9 @@ class TestRemoteVerify:
     def test_response_for_another_nonce_is_rejected(self, h100, nras):
         ok, claims, error = self.call(h100, nonce="cd" * 32)
         assert (ok, claims) == (False, None)
-        assert error.startswith("GPU 0: token verification failed: EAT nonce mismatch")
+        assert error.startswith(
+            "GPU 0: token verification failed: GPU-0 token EAT nonce mismatch"
+        )
 
     def test_tampered_gpu_token_is_rejected(self, h100, nras):
         overall, tokens = h100.nras_response

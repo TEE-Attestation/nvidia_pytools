@@ -7,8 +7,10 @@
 # run against the real NRAS response in tests/data/h100_nvl.
 
 import hashlib
+import time
 
 import pytest
+from conftest import NRAS_ISSUER, NrasSigner, decode_payload, good_gpu_claims
 
 from nvidia_pytools import TokenVerificationError, verify_nras_response
 from nvidia_pytools.token_verification import (
@@ -16,8 +18,6 @@ from nvidia_pytools.token_verification import (
     verify_submod_digests,
     verify_token_signature,
 )
-
-from conftest import NRAS_ISSUER, NrasSigner, decode_payload, good_gpu_claims
 
 NONCE = "ab" * 32
 
@@ -33,16 +33,39 @@ def tamper_signature(token: str) -> str:
 # --------------------------------------------------------------------------- #
 class TestTokenSignature:
     def test_valid_token_returns_payload(self, signer):
-        token = signer.sign({"iss": NRAS_ISSUER, "eat_nonce": NONCE, "hwmodel": "GH100"})
+        token = signer.sign(
+            {"iss": NRAS_ISSUER, "eat_nonce": NONCE, "hwmodel": "GH100"}
+        )
         payload = verify_token_signature(token, signer.jwks)
         assert payload["hwmodel"] == "GH100"
         assert payload["eat_nonce"] == NONCE
 
-    def test_issuer_is_optional_but_checked_when_present(self, signer):
-        assert verify_token_signature(signer.sign({"a": 1}), signer.jwks) == {"a": 1}
-        other = signer.sign({"iss": "https://evil.example.com"})
-        with pytest.raises(TokenVerificationError, match="Unexpected token issuer"):
-            verify_token_signature(other, signer.jwks)
+    @pytest.mark.parametrize("skew", [30, -7200])
+    def test_time_claims_are_not_enforced(self, signer, skew):
+        # Freshness comes from the nonce. NRAS's clock may run slightly ahead
+        # of ours (iat/nbf in our future) and recorded responses outlive exp.
+        now = int(time.time()) + skew
+        token = signer.sign(
+            {"iss": NRAS_ISSUER, "iat": now, "nbf": now, "exp": now + 3600, "a": 1}
+        )
+        assert verify_token_signature(token, signer.jwks)["a"] == 1
+
+    def test_issuer_is_required_and_exact(self, signer):
+        for iss in (
+            None,
+            "",
+            "https://evil.example.com",
+            NRAS_ISSUER + ".evil.example",
+            NRAS_ISSUER + "/",
+        ):
+            payload = {"a": 1} if iss is None else {"a": 1, "iss": iss}
+            with pytest.raises(TokenVerificationError, match="Unexpected token issuer"):
+                verify_token_signature(signer.sign(payload), signer.jwks)
+        token = signer.sign({"a": 1, "iss": NRAS_ISSUER})
+        assert verify_token_signature(token, signer.jwks) == {
+            "a": 1,
+            "iss": NRAS_ISSUER,
+        }
 
     def test_missing_kid(self, signer):
         token = signer.sign({"a": 1}, kid=None)
@@ -60,24 +83,35 @@ class TestTokenSignature:
 
     def test_tampered_signature(self, signer):
         token = tamper_signature(signer.sign({"a": 1}))
-        with pytest.raises(TokenVerificationError, match="signature verification failed"):
+        with pytest.raises(
+            TokenVerificationError, match="signature verification failed"
+        ):
             verify_token_signature(token, signer.jwks)
 
     def test_tampered_payload(self, signer):
         header, payload, sig = signer.sign({"measres": "fail"}).split(".")
         forged = NrasSigner().sign({"measres": "success"}).split(".")[1]
-        with pytest.raises(TokenVerificationError, match="signature verification failed"):
+        with pytest.raises(
+            TokenVerificationError, match="signature verification failed"
+        ):
             verify_token_signature(f"{header}.{forged}.{sig}", signer.jwks)
 
     def test_signed_by_another_key_with_same_kid(self, signer):
         impostor = NrasSigner(kid=signer.kid)
-        with pytest.raises(TokenVerificationError, match="signature verification failed"):
+        with pytest.raises(
+            TokenVerificationError, match="signature verification failed"
+        ):
             verify_token_signature(impostor.sign({"a": 1}), signer.jwks)
 
     def test_algorithm_other_than_es384_rejected(self, signer):
         import jwt
 
-        token = jwt.encode({"a": 1}, "shared-secret-of-at-least-32-bytes!", algorithm="HS256", headers={"kid": signer.kid})
+        token = jwt.encode(
+            {"a": 1},
+            "shared-secret-of-at-least-32-bytes!",
+            algorithm="HS256",
+            headers={"kid": signer.kid},
+        )
         with pytest.raises(TokenVerificationError):
             verify_token_signature(token, signer.jwks)
 
@@ -95,8 +129,12 @@ class TestTokenSignature:
         assert gpu["x-nvidia-gpu-driver-version"] == "610.57.04"
 
     def test_real_token_tampered(self, h100):
-        with pytest.raises(TokenVerificationError, match="signature verification failed"):
-            verify_token_signature(tamper_signature(h100.nras_response[0][1]), h100.jwks)
+        with pytest.raises(
+            TokenVerificationError, match="signature verification failed"
+        ):
+            verify_token_signature(
+                tamper_signature(h100.nras_response[0][1]), h100.jwks
+            )
 
 
 # --------------------------------------------------------------------------- #
@@ -179,6 +217,17 @@ class TestEatNonce:
         with pytest.raises(TokenVerificationError, match="EAT nonce mismatch"):
             verify_eat_nonce({"eat_nonce": "cd" * 32}, NONCE)
 
+    @pytest.mark.parametrize("value", [1, [NONCE], {"n": NONCE}])
+    def test_non_string_nonce(self, value):
+        with pytest.raises(TokenVerificationError, match="not a string"):
+            verify_eat_nonce({"eat_nonce": value}, NONCE)
+
+    def test_token_name_in_message(self):
+        with pytest.raises(
+            TokenVerificationError, match="^GPU-3 token EAT nonce mismatch"
+        ):
+            verify_eat_nonce({"eat_nonce": "cd" * 32}, NONCE, "GPU-3 token")
+
 
 # --------------------------------------------------------------------------- #
 # verify_nras_response
@@ -193,14 +242,74 @@ class TestNrasResponse:
         with pytest.raises(TokenVerificationError, match="EAT nonce mismatch"):
             verify_nras_response(h100.nras_response, "00" * 32, h100.jwks)
 
+    @pytest.mark.parametrize("nonce", ["", "abc", "zz" * 32, "ab" * 31, None, 12])
+    def test_malformed_expected_nonce_is_rejected_before_any_crypto(self, h100, nonce):
+        with pytest.raises(TokenVerificationError, match="64-character hexadecimal"):
+            verify_nras_response(h100.nras_response, nonce, h100.jwks)
+
+    def test_gpu_token_with_another_nonce_is_rejected(self, signer):
+        # Even when the overall token carries the right nonce and the submod
+        # digest binds the GPU token, the GPU token's own nonce must match.
+        response = signer.response(NONCE, [good_gpu_claims(eat_nonce="cd" * 32)])
+        with pytest.raises(
+            TokenVerificationError, match="GPU-0 token EAT nonce mismatch"
+        ):
+            verify_nras_response(response, NONCE, signer.jwks)
+
+    def test_gpu_token_without_nonce_is_rejected(self, signer):
+        overall, tokens = signer.response(NONCE, [good_gpu_claims()])
+        payload = {
+            k: v for k, v in decode_payload(tokens["GPU-0"]).items() if k != "eat_nonce"
+        }
+        stripped = signer.sign(payload)
+        overall_payload = decode_payload(overall[1])
+        overall_payload["submods"]["GPU-0"][1][1] = hashlib.sha256(
+            stripped.encode()
+        ).hexdigest()
+        response = [["JWT", signer.sign(overall_payload)], {"GPU-0": stripped}]
+        with pytest.raises(
+            TokenVerificationError, match="GPU-0 token missing 'eat_nonce'"
+        ):
+            verify_nras_response(response, NONCE, signer.jwks)
+
+    def test_response_without_device_tokens_is_rejected(self, signer):
+        overall = signer.response(NONCE)[0]
+        for devices in ({}, [], None, "GPU-0"):
+            with pytest.raises(TokenVerificationError, match="no device tokens"):
+                verify_nras_response([overall, devices], NONCE, signer.jwks)
+
+    @pytest.mark.parametrize(
+        "submods",
+        [
+            ["DIGEST", ["SHA-256", "00"]],  # a list, not an object
+            {"GPU-0": ["DIGEST", ["SHA-256", 42]]},  # digest is not a string
+            "GPU-0",
+        ],
+    )
+    def test_signed_but_malformed_submods_raise_the_right_error(self, signer, submods):
+        response = signer.response(
+            NONCE, [good_gpu_claims()], overall_extra={"submods": submods}
+        )
+        with pytest.raises(TokenVerificationError, match="submods|submod format"):
+            verify_nras_response(response, NONCE, signer.jwks)
+
+    def test_non_string_device_token(self, signer):
+        overall = signer.response(NONCE)[0]
+        with pytest.raises(TokenVerificationError, match="not a string"):
+            verify_nras_response([overall, {"GPU-0": 123}], NONCE, signer.jwks)
+
     def test_real_response_with_tampered_gpu_token(self, h100):
         overall_entry, gpu_tokens = h100.nras_response
         tampered = [overall_entry, {"GPU-0": tamper_signature(gpu_tokens["GPU-0"])}]
-        with pytest.raises(TokenVerificationError, match="signature verification failed"):
+        with pytest.raises(
+            TokenVerificationError, match="signature verification failed"
+        ):
             verify_nras_response(tampered, h100.nonce, h100.jwks)
 
     def test_synthetic_response_passes(self, signer):
-        response = signer.response(NONCE, [good_gpu_claims(), good_gpu_claims(ueid="2")])
+        response = signer.response(
+            NONCE, [good_gpu_claims(), good_gpu_claims(ueid="2")]
+        )
         overall = verify_nras_response(response, NONCE, signer.jwks)
         assert overall["eat_nonce"] == NONCE
         assert set(overall["submods"]) == {"GPU-0", "GPU-1"}
@@ -212,7 +321,9 @@ class TestNrasResponse:
             calls.append(1)
             return signer.jwks
 
-        monkeypatch.setattr("nvidia_pytools.token_verification.fetch_nras_jwks", fake_fetch)
+        monkeypatch.setattr(
+            "nvidia_pytools.token_verification.fetch_nras_jwks", fake_fetch
+        )
         verify_nras_response(signer.response(NONCE), NONCE)
         assert calls == [1]
 
@@ -221,16 +332,18 @@ class TestNrasResponse:
         with pytest.raises(TokenVerificationError, match="Invalid NRAS response"):
             verify_nras_response(response, NONCE, signer.jwks)
 
-    @pytest.mark.parametrize("first", ["JWT", ["JWT"], {"JWT": "a.b.c"}])
+    @pytest.mark.parametrize("first", ["JWT", ["JWT"], {"JWT": "a.b.c"}, ["JWT", 7]])
     def test_missing_overall_token(self, first, signer):
         with pytest.raises(TokenVerificationError, match="missing overall token"):
-            verify_nras_response([first, {}], NONCE, signer.jwks)
+            verify_nras_response([first, {"GPU-0": "a.b.c"}], NONCE, signer.jwks)
 
     def test_nras_error_details_in_device_token(self, signer):
         response = signer.response(
             NONCE, [good_gpu_claims(**{"x-nvidia-error-details": "RIM fetch failed"})]
         )
-        with pytest.raises(TokenVerificationError, match="NRAS reported error for 'GPU-0'"):
+        with pytest.raises(
+            TokenVerificationError, match="NRAS reported error for 'GPU-0'"
+        ):
             verify_nras_response(response, NONCE, signer.jwks)
 
     def test_gpu_token_swapped_between_responses(self, signer):
