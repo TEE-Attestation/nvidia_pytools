@@ -56,6 +56,9 @@ All notable changes to this project are documented here. The format follows
 
 - `verify_gpu_evidence` reports an evidence envelope whose JSON is not an
   object as invalid instead of raising `AttributeError`.
+- Envelope fields (`arch`, `certificate`, `evidence`, `nonce`) must be
+  non-empty strings and the nonce 64 hexadecimal characters; a non-string
+  nonce previously raised `AttributeError` when `expected_nonce` was given.
 
 ## [1.0.0] - 2026-12-01
 

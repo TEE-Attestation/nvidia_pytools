@@ -14,6 +14,7 @@ remote (NRAS) or local verification based on the mode parameter.
 import argparse
 import base64
 import json
+import re
 import sys
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -32,6 +33,9 @@ SUPPORTED_GPU_ARCHITECTURES = ["HOPPER", "BLACKWELL"]
 # Verification modes
 MODE_REMOTE = "remote"
 MODE_LOCAL = "local"
+
+# The nonce issued to the agent: 32 bytes as hex.
+_NONCE_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 
 
 def verify_gpu_evidence(
@@ -175,14 +179,20 @@ def _parse_evidence_envelope(
     if not isinstance(gpu_envelope, dict):
         return None, f"GPU {device_index}: invalid evidence JSON: expected an object"
 
-    # Validate required fields
+    # Validate required fields: present, non-empty strings
     missing_fields = [
         k
         for k in ["arch", "certificate", "evidence", "nonce"]
-        if not gpu_envelope.get(k)
+        if not gpu_envelope.get(k) or not isinstance(gpu_envelope[k], str)
     ]
     if missing_fields:
         return None, f"GPU {device_index}: missing fields: {missing_fields}"
+
+    if not _NONCE_RE.match(gpu_envelope["nonce"]):
+        return (
+            None,
+            f"GPU {device_index}: nonce must be a 64-character hexadecimal string",
+        )
 
     # Validate architecture
     arch = gpu_envelope["arch"]
