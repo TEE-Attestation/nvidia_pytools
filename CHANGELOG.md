@@ -21,6 +21,15 @@ All notable changes to this project are documented here. The format follows
   a malformed expected nonce and a response without device tokens up front;
   and reports signed-but-malformed `submods` / `eat_nonce` values as
   `TokenVerificationError` instead of raising `AttributeError`.
+- OCSP responses are validated before their status is believed (RFC 6960):
+  the signature must come from the certificate's issuer or from a responder
+  certificate that issuer delegated to (`OCSPSigning` EKU, in validity,
+  signed by the issuer), the response must be about the requested
+  certificate, echo the request nonce and lie within its
+  `thisUpdate`/`nextUpdate` window. Previously none of this was checked and
+  every parsed response was reported as `x-nvidia-cert-ocsp-response-valid:
+  true`; a response that fails validation now counts as `unknown` with
+  `response-valid: false`. Requires `cryptography` 43 or newer.
 
 ### Added
 

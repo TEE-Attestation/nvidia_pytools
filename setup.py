@@ -11,7 +11,7 @@ setup(
     packages=find_packages(),
     install_requires=[
         "requests>=2.25.0",
-        "cryptography>=39.0.0",
+        "cryptography>=43.0.0",
         "PyJWT[crypto]>=2.4.0",
         "lxml>=4.9.0",
         "signxml>=3.0.0",
