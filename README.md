@@ -103,12 +103,17 @@ nvidia-verify evidence.txt -q
 
 **Options:**
 - `evidence_file`: Path to file containing base64-encoded GPU evidence envelope
+- `-m, --mode`: `remote` (NRAS, default) or `local` (verify the report, certificate chains and RIM measurements here)
 - `-p, --policy`: Path to policy JSON file for claims validation (optional)
 - `-n, --nonce`: Expected nonce (hex string) to verify against the evidence (optional)
+- `--ocsp-optional`: Local mode only. Do not fail when a certificate's OCSP status cannot be established as `good` (`unknown`, an invalid response, or an unreachable responder); `revoked` still fails. The status is recorded in the claims either way.
+- `--allow-expired-certs`: Local mode only. Do not fail on a device or RIM signing certificate chain outside its validity period; it is recorded as `expired` in the claims.
 - `-v, --verbose`: Enable verbose output (debug level)
 - `-q, --quiet`: Quiet output (warnings and errors only)
 
 On success, the CLI outputs the verified `eat_nonce` so it can be checked externally if `--nonce` was not provided.
+
+A policy can only tighten the verdict: evidence the verifier rejects stays rejected whatever the policy says.
 
 ### Python API
 
@@ -179,6 +184,25 @@ jwks = fetch_nras_jwks()
 overall_payload = verify_nras_response(nras_response, nonce="<hex-nonce>", jwks=jwks)
 ```
 
+#### Local Verification Options
+
+In local mode the verdict requires, for the device chain and both RIM signing
+chains, an authenticated OCSP `good` for every certificate and a chain inside
+its validity period; a revoked chain always fails. `LocalVerifyOptions` relaxes
+the first two for deployments that accept the risk, moving the information into
+the `x-nvidia-*-cert-chain` claims where a policy can still require it:
+
+```python
+from nvidia_pytools import LocalVerifyOptions, MODE_LOCAL, verify_gpu_evidence
+
+ok, claims, error = verify_gpu_evidence(
+    evidence_b64,
+    mode=MODE_LOCAL,
+    expected_nonce=nonce_issued_to_agent,
+    options=LocalVerifyOptions(ocsp_required=False, allow_expired_certs=True),
+)
+```
+
 ## Verification Process
 
 The library implements the same verification steps as the official NVIDIA attestation SDK:
@@ -187,14 +211,16 @@ The library implements the same verification steps as the official NVIDIA attest
 2. **Architecture Validation**: Verify GPU architecture is supported (HOPPER, BLACKWELL)
 3. **NRAS Submission**: POST evidence to NRAS `/v4/attest/gpu` endpoint
 4. **JWKS Fetch**: Retrieve NRAS public keys from `/.well-known/jwks.json`
-5. **Overall JWT Signature**: Verify ES384 signature on overall EAT token
-6. **Per-GPU JWT Signatures**: Verify ES384 signature on each detached device token
+5. **Overall JWT Signature**: Verify ES384 signature and issuer on overall EAT token
+6. **Per-GPU JWT Signatures**: Verify ES384 signature, issuer and `eat_nonce` on each detached device token
 7. **Submod Digest Verification**: SHA-256 of raw device JWT must match `submods` in overall token
 8. **Submod Count Check**: Number of submods must match number of device tokens
 9. **EAT Nonce Verification**: `eat_nonce` in overall token must match submitted nonce
 10. **NRAS Error Check**: Detect `x-nvidia-error-details` in device claims
 11. **Overall Result Check**: `x-nvidia-overall-att-result` must be `true`
-12. **Policy Validation**: Claims validated against configurable JSON policy rules
+12. **Policy Validation**: Claims validated against configurable JSON policy rules; a policy can only tighten the verdict
+
+In local mode steps 3 to 11 are replaced by verifying the SPDM report signature against the GPU's certificate chain (anchored to NVIDIA's device root), the chain's validity and OCSP status, the FWID, the driver and VBIOS RIMs (XML signature, signing chain, validity and OCSP status) and the measurements against the RIM golden values. OCSP responses are themselves authenticated (signer authority, CertID, nonce, validity window) before their status is used.
 
 ## Policy Validation
 

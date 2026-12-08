@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from . import nvidia_logging
 from .claims import GpuClaims
 from .collateral import GpuCollateral, GpuCollateralRefs
+from .options import LocalVerifyOptions
 from .policy import AttestationPolicy, PolicyValidationError
 from .remote import remote_verify
 
@@ -40,6 +41,7 @@ def verify_gpu_evidence(
     expected_nonce: Optional[str] = None,
     mode: str = MODE_REMOTE,
     collateral: Optional[GpuCollateral] = None,
+    options: Optional[LocalVerifyOptions] = None,
 ) -> Tuple[bool, Optional[GpuClaims], Optional[str]]:
     """
     Verify a single GPU's attestation evidence.
@@ -60,6 +62,9 @@ def verify_gpu_evidence(
             present in ``collateral.rims`` are used as-is; any that are missing
             are fetched from the RIM service and stored back into the object so
             the caller can persist them. Ignored in remote mode.
+        options: Local-mode verdict options (see
+            :class:`~nvidia_pytools.options.LocalVerifyOptions`); the strict
+            defaults apply when omitted. Ignored in remote mode.
 
     Returns:
         Tuple of (is_verified, claims, error_message):
@@ -113,6 +118,7 @@ def verify_gpu_evidence(
             certificate=certificate,
             device_index=device_index,
             collateral=collateral,
+            options=options,
         )
     else:
         return False, None, f"GPU {device_index}: unknown verification mode '{mode}'"
@@ -248,6 +254,7 @@ def verify_gpu_attestation(
     policy: Optional[AttestationPolicy] = None,
     expected_nonce: Optional[str] = None,
     mode: str = MODE_REMOTE,
+    options: Optional[LocalVerifyOptions] = None,
 ) -> Tuple[bool, List[Optional[GpuClaims]], Optional[str]]:
     """
     Verify multiple GPUs' attestation evidence.
@@ -283,6 +290,7 @@ def verify_gpu_attestation(
             policy=policy,
             expected_nonce=expected_nonce,
             mode=mode,
+            options=options,
         )
 
         claims_list.append(claims)
@@ -319,11 +327,28 @@ def main():
         "-n",
         help="Expected nonce (hex string) to verify against the evidence",
     )
+    parser.add_argument(
+        "--ocsp-optional",
+        action="store_true",
+        help="Local mode: do not fail when a certificate's OCSP status cannot be "
+        "established as good (unknown, invalid response, responder unreachable); "
+        "revoked still fails. The status is always recorded in the claims.",
+    )
+    parser.add_argument(
+        "--allow-expired-certs",
+        action="store_true",
+        help="Local mode: do not fail on a device or RIM signing certificate chain "
+        "outside its validity period; it is recorded as 'expired' in the claims.",
+    )
     parser.add_argument("--verbose", "-v", action="store_true", help="Verbose output")
     parser.add_argument("--quiet", "-q", action="store_true", help="Quiet output")
 
     args = parser.parse_args()
     nvidia_logging.setup_cli_logging(verbose=args.verbose, quiet=args.quiet)
+    options = LocalVerifyOptions(
+        ocsp_required=not args.ocsp_optional,
+        allow_expired_certs=args.allow_expired_certs,
+    )
 
     # Load evidence (file contains base64-encoded envelope as produced by the GPU agent)
     with open(args.evidence_file, "r") as f:
@@ -341,6 +366,7 @@ def main():
         policy=policy,
         expected_nonce=args.nonce,
         mode=args.mode,
+        options=options,
     )
 
     if ok:

@@ -13,11 +13,14 @@ measurements against golden values, and assembles the v3.0 claim set.
 """
 
 import datetime
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
+
+from cryptography import x509
 
 from .. import nvidia_logging
 from ..claims import GpuClaims
 from ..collateral import GpuCollateral
+from ..options import LocalVerifyOptions
 from .certs import (
     CertChainError,
     check_cert_expiration,
@@ -33,7 +36,7 @@ from .constants import (
     SPDM_NONCE_SIZE,
 )
 from .measurements import MeasurementMismatchError, compare_measurements
-from .ocsp import OcspChainResult, OcspError, check_cert_chain_ocsp
+from .ocsp import OcspChainResult, check_cert_chain_ocsp
 from .report import ReportParseError, parse_attestation_report
 from .rim import (
     ParsedRim,
@@ -93,37 +96,86 @@ def _build_cert_chain_claim(
     }
 
 
+def _chain_status(
+    certs: List[x509.Certificate],
+    label: str,
+    skip_leaf: bool,
+    options: LocalVerifyOptions,
+    device_index: int,
+) -> Tuple[Dict[str, Any], List[str]]:
+    """
+    Validity period and OCSP status of an already anchored chain.
+
+    Args:
+        label: Names the chain in failures and logs ("attestation report",
+            "driver RIM", "vbios RIM")
+
+    Returns:
+        Tuple of (cert_chain_claim, failures). ``failures`` lists what makes
+        the chain unacceptable under ``options``, without the "GPU n: "
+        prefix; a revoked certificate is always in it.
+    """
+    log_prefix = f"GPU {device_index}: {label}"
+    certs_valid, earliest_expiry = check_cert_expiration(certs)
+    failures = []
+    if not certs_valid:
+        logger.warning(f"{log_prefix} certificate chain outside its validity period")
+        if not options.allow_expired_certs:
+            failures.append(
+                f"{label} certificate chain outside its validity period "
+                f"(earliest notAfter {earliest_expiry})"
+            )
+
+    # Never raises: a certificate whose status could not be established is an
+    # unknown/invalid entry in the result.
+    ocsp_result = check_cert_chain_ocsp(certs, OCSP_BASE_URL, skip_leaf=skip_leaf)
+
+    if not ocsp_result.results:
+        if options.ocsp_required:
+            failures.append(f"{label} certificate chain OCSP status undefined")
+    elif ocsp_result.worst_status == "revoked":
+        failures.append(f"{label} certificate chain revoked")
+    elif not ocsp_result.all_good:
+        logger.warning(
+            f"{log_prefix} certificate chain OCSP status: {ocsp_result.worst_status}"
+        )
+        if options.ocsp_required:
+            failures.append(
+                f"{label} certificate chain OCSP status {ocsp_result.worst_status}"
+            )
+    else:
+        nvidia_logging.log_verification_step(
+            f"{log_prefix} OCSP check", "PASS", log=logger
+        )
+
+    return _build_cert_chain_claim(earliest_expiry, certs_valid, ocsp_result), failures
+
+
 def _verify_rim_cert_chain(
-    rim: ParsedRim, device_index: int, rim_label: str
-) -> Tuple[Dict[str, Any], Optional[str]]:
+    rim: ParsedRim, device_index: int, rim_label: str, options: LocalVerifyOptions
+) -> Tuple[Dict[str, Any], List[str], Optional[str]]:
     """
     Validate a RIM's embedded certificate chain against the RIM root CA and
     OCSP-check it. The XML signature itself is verified separately.
 
     Returns:
-        Tuple of (cert_chain_claim, error). ``error`` is non-None on a hard
-        failure (the chain could not be anchored to the trusted RIM root CA).
+        Tuple of (cert_chain_claim, failures, error). ``error`` is non-None on
+        a hard failure (the chain could not be anchored to the trusted RIM root
+        CA); ``failures`` are the verdict failures from :func:`_chain_status`.
     """
     if not rim.cert_chain_pems:
-        return {}, f"GPU {device_index}: {rim_label} RIM has no certificate chain"
+        return {}, [], f"GPU {device_index}: {rim_label} RIM has no certificate chain"
 
     chain_pem = "\n".join(rim.cert_chain_pems)
     try:
         rim_certs = validate_cert_chain(chain_pem, RIM_ROOT_CERT_PEM)
     except CertChainError as e:
-        return {}, f"GPU {device_index}: {rim_label} RIM cert chain invalid: {e}"
+        return {}, [], f"GPU {device_index}: {rim_label} RIM cert chain invalid: {e}"
 
-    certs_valid, earliest_expiry = check_cert_expiration(rim_certs)
-
-    ocsp_result: Optional[OcspChainResult] = None
-    try:
-        ocsp_result = check_cert_chain_ocsp(rim_certs, OCSP_BASE_URL, skip_leaf=False)
-    except OcspError as e:
-        logger.warning(
-            f"GPU {device_index}: {rim_label} RIM OCSP check failed (non-fatal): {e}"
-        )
-
-    return _build_cert_chain_claim(earliest_expiry, certs_valid, ocsp_result), None
+    claim, failures = _chain_status(
+        rim_certs, f"{rim_label} RIM", False, options, device_index
+    )
+    return claim, failures, None
 
 
 def _get_or_fetch_rim(collateral: GpuCollateral, rim_id: str) -> bytes:
@@ -150,7 +202,8 @@ def _fetch_and_verify_rim(
     expected_version: str,
     rim_label: str,
     device_index: int,
-) -> Tuple[ParsedRim, Dict[str, Any]]:
+    options: LocalVerifyOptions,
+) -> Tuple[ParsedRim, Dict[str, Any], List[str]]:
     """
     Fetch, parse, and fully verify a single RIM (driver or VBIOS).
 
@@ -159,7 +212,9 @@ def _fetch_and_verify_rim(
     validation + OCSP.
 
     Returns:
-        Tuple of ``(rim, cert_chain_claim)`` on success.
+        Tuple of ``(rim, cert_chain_claim, failures)`` on success; ``failures``
+        are the chain's verdict failures under ``options`` (see
+        :func:`_chain_status`).
 
     Raises:
         RimError: If any step fails; the message is formatted for the
@@ -178,11 +233,13 @@ def _fetch_and_verify_rim(
             f"RIM '{rim.version}' != evidence '{expected_version}'"
         )
 
-    cert_chain_claim, rim_err = _verify_rim_cert_chain(rim, device_index, rim_label)
+    cert_chain_claim, failures, rim_err = _verify_rim_cert_chain(
+        rim, device_index, rim_label, options
+    )
     if rim_err:
         raise RimError(rim_err)
 
-    return rim, cert_chain_claim
+    return rim, cert_chain_claim, failures
 
 
 def local_verify(
@@ -193,6 +250,7 @@ def local_verify(
     certificate: str,
     device_index: int = 0,
     collateral: Optional[GpuCollateral] = None,
+    options: Optional[LocalVerifyOptions] = None,
 ) -> Tuple[bool, Optional[GpuClaims], Optional[str]]:
     """
     Verify GPU evidence locally (without NRAS).
@@ -222,21 +280,25 @@ def local_verify(
             in ``collateral.rims`` (keyed by RIM ID) are used directly; any that
             are missing are fetched from the RIM service and stored back into
             the object so the caller can persist them.
+        options: What the verdict requires of the certificate chains; see
+            :class:`LocalVerifyOptions`. Defaults to its strict defaults.
 
     Returns:
         Tuple of ``(is_verified, claims, error_message)``.
 
         ``claims`` is returned even when ``is_verified`` is ``False`` so the
         caller can log them or apply a policy that explains the failure. It is
-        ``None`` only on
-        a hard failure where no meaningful claim set can be produced (unsupported
-        arch, unparseable report, bad outer signature, un-anchorable cert chain,
-        or a RIM that cannot be fetched/parsed/version-matched).
+        ``None`` only on a hard failure where no meaningful claim set can be
+        produced (unsupported arch, unparseable report, bad outer signature,
+        un-anchorable cert chain, or a RIM that cannot be
+        fetched/parsed/version-matched).
 
-        ``is_verified`` is the verifier's own verdict: ``True`` only when
-        measurements match and no certificate in any chain is revoked. Softer
-        conditions (expiry, "unknown"/absent OCSP) are recorded in the claims
-        but do not by themselves flip the verdict.
+        ``is_verified`` is the verifier's own verdict: ``True`` only when the
+        measurements match and every certificate chain (device, driver RIM,
+        VBIOS RIM) is acceptable under ``options``. By default that means
+        within its validity period and with an authenticated OCSP ``good``
+        for every certificate; a revoked chain always fails. The claims record
+        the chain status in full either way.
     """
     nvidia_logging.log_function_entry(
         "local_verify", device_index=device_index, arch=arch
@@ -244,6 +306,8 @@ def local_verify(
 
     if collateral is None:
         collateral = GpuCollateral()
+    if options is None:
+        options = LocalVerifyOptions()
 
     from ..verify import SUPPORTED_GPU_ARCHITECTURES
 
@@ -289,27 +353,12 @@ def local_verify(
 
     nvidia_logging.log_verification_step("Certificate chain", "PASS", log=logger)
 
-    # ── Step 5: Check certificate expiration ──
-    certs_valid, earliest_expiry = check_cert_expiration(certs)
-    if not certs_valid:
-        logger.warning(
-            f"GPU {device_index}: certificate expired (earliest: {earliest_expiry})"
-        )
-        # Continue but note in claims
-
-    # ── Step 6: OCSP check (device identity chain; leaf skipped) ──
-    device_ocsp_result: Optional[OcspChainResult] = None
-    try:
-        device_ocsp_result = check_cert_chain_ocsp(certs, OCSP_BASE_URL, skip_leaf=True)
-        if device_ocsp_result.all_good:
-            nvidia_logging.log_verification_step("OCSP check", "PASS", log=logger)
-        else:
-            logger.warning(
-                f"GPU {device_index}: OCSP status for attestation report cert chain: "
-                f"{device_ocsp_result.worst_status}"
-            )
-    except OcspError as e:
-        logger.warning(f"GPU {device_index}: OCSP check failed (non-fatal): {e}")
+    # ── Steps 5 and 6: validity period and OCSP (device chain; leaf skipped) ──
+    # Failures are collected, not returned: the pipeline still produces the
+    # full claim set so the caller can see what was wrong.
+    ar_cert_chain_claim, chain_failures = _chain_status(
+        certs, "attestation report", True, options, device_index
+    )
 
     # ── Step 7: Verify nonce ──
     try:
@@ -361,20 +410,16 @@ def local_verify(
         fwid_match = True
         logger.debug(f"GPU {device_index}: no FWID in opaque data — nothing to compare")
 
-    # Build the attestation-report cert-chain claim from the device chain results
-    ar_cert_chain_claim = _build_cert_chain_claim(
-        earliest_expiry, certs_valid, device_ocsp_result
-    )
-
     # ── Step 10: Fetch and validate driver RIM ──
     chip_info = opaque.chip_info or None
     driver_rim_id = construct_driver_rim_id(arch, driver_version, chip_info)
     try:
-        driver_rim, driver_rim_cert_chain_claim = _fetch_and_verify_rim(
-            collateral, driver_rim_id, driver_version, "driver", device_index
+        driver_rim, driver_rim_cert_chain_claim, failures = _fetch_and_verify_rim(
+            collateral, driver_rim_id, driver_version, "driver", device_index, options
         )
     except RimError as e:
         return False, None, str(e)
+    chain_failures += failures
     nvidia_logging.log_verification_step("Driver RIM", "PASS", log=logger)
 
     # ── Step 11: Fetch and validate VBIOS RIM ──
@@ -385,11 +430,12 @@ def local_verify(
         project, project_sku, chip_sku, vbios_version_str
     )
     try:
-        vbios_rim, vbios_rim_cert_chain_claim = _fetch_and_verify_rim(
-            collateral, vbios_rim_id, vbios_version_str, "vbios", device_index
+        vbios_rim, vbios_rim_cert_chain_claim, failures = _fetch_and_verify_rim(
+            collateral, vbios_rim_id, vbios_version_str, "vbios", device_index, options
         )
     except RimError as e:
         return False, None, str(e)
+    chain_failures += failures
     nvidia_logging.log_verification_step("VBIOS RIM", "PASS", log=logger)
 
     # ── Step 12: Compare measurements ──
@@ -455,16 +501,7 @@ def local_verify(
             {pdi[::-1].hex().upper() for pdi in opaque.switch_pdis}
         )
 
-    revoked_chains = [
-        label
-        for label, claim in (
-            ("attestation report", ar_cert_chain_claim),
-            ("driver RIM", driver_rim_cert_chain_claim),
-            ("vbios RIM", vbios_rim_cert_chain_claim),
-        )
-        if claim.get("x-nvidia-cert-ocsp-status") == "revoked"
-    ]
-    appraisal_ok = measurements_matched and not revoked_chains
+    appraisal_ok = measurements_matched and not chain_failures
 
     raw_overall_claims = {
         "x-nvidia-overall-att-result": appraisal_ok,
@@ -484,7 +521,7 @@ def local_verify(
         reasons.append(
             f"measurement mismatch at indices {meas_result.mismatched_indices}"
         )
-    reasons += [f"{label} cert chain revoked" for label in revoked_chains]
+    reasons += chain_failures
     error = f"GPU {device_index}: " + "; ".join(reasons)
 
     logger.info(f"GPU {device_index} ({arch}): local verification FAILED ({error})")

@@ -39,6 +39,9 @@ from .nvidia_logging import (
     setup_logging,
 )
 
+# Local verification options
+from .options import LocalVerifyOptions
+
 # Policy validation
 from .policy import AttestationPolicy, PolicyValidationError, validate_gpu_with_policy
 
@@ -92,6 +95,7 @@ __all__ = [
     # Collateral / caching
     "GpuCollateral",
     "GpuCollateralRefs",
+    "LocalVerifyOptions",
     "get_collateral_refs",
     # Token verification
     "TokenVerificationError",

@@ -30,6 +30,16 @@ All notable changes to this project are documented here. The format follows
   every parsed response was reported as `x-nvidia-cert-ocsp-response-valid:
   true`; a response that fails validation now counts as `unknown` with
   `response-valid: false`. Requires `cryptography` 43 or newer.
+- Local verification fails closed on certificate status, as NVIDIA's own
+  verifier does. The verdict now requires an authenticated OCSP `good` for
+  every certificate in the device chain and both RIM signing chains, and the
+  chains to be inside their validity period; previously only `revoked`
+  failed, so an unreachable OCSP responder or an expired chain was accepted
+  unless a policy happened to pin those claims. `LocalVerifyOptions`
+  (`ocsp_required`, `allow_expired_certs`) and the `nvidia-verify`
+  `--ocsp-optional` / `--allow-expired-certs` flags restore the soft
+  behaviour per deployment; a revoked chain fails regardless, and the claims
+  always carry the full chain status.
 
 ### Added
 
