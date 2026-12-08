@@ -93,12 +93,21 @@ class TestEnvelope:
 
     @pytest.mark.parametrize("field", ["arch", "certificate", "evidence", "nonce"])
     def test_each_field_is_required(self, h100, backend, field):
-        for value in (None, ""):
+        for value in (None, "", 12345, ["x"], {"v": "x"}):
             ok, claims, error = verify_gpu_evidence(
                 h100.envelope_with(**{field: value})
             )
             assert (ok, claims) == (False, None)
             assert error == f"GPU 0: missing fields: ['{field}']"
+        assert backend["calls"] == []
+
+    @pytest.mark.parametrize("nonce", ["abc", "zz" * 32, "ab" * 31, "ab" * 33])
+    def test_envelope_nonce_must_be_64_hex(self, h100, backend, nonce):
+        ok, claims, error = verify_gpu_evidence(
+            h100.envelope_with(nonce=nonce), expected_nonce=nonce
+        )
+        assert (ok, claims) == (False, None)
+        assert error == "GPU 0: nonce must be a 64-character hexadecimal string"
         assert backend["calls"] == []
 
     def test_unsupported_architecture(self, h100, backend):
