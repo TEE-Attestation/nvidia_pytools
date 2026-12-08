@@ -13,6 +13,7 @@ measurements against golden values.
 
 """
 
+from ..options import LocalVerifyOptions
 from .verifier import local_verify
 
-__all__ = ["local_verify"]
+__all__ = ["LocalVerifyOptions", "local_verify"]

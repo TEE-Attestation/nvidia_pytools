@@ -86,6 +86,17 @@ def h100() -> H100Fixture:
 
 
 def ocsp_chain(status: str = "good") -> OcspChainResult:
+    """A chain result as check_cert_chain_ocsp would build it.
+
+    ``"invalid"`` is a response that failed validation and ``"unreachable"`` a
+    transport failure: both are recorded as unknown with response_valid=False.
+    ``"none"`` is a chain with nothing to check (no results at all).
+    """
+    if status == "none":
+        return OcspChainResult(all_good=False, results=[], worst_status="good")
+    if status in ("invalid", "unreachable"):
+        result = OcspResult(status="unknown", nonce_matches=False, response_valid=False)
+        return OcspChainResult(all_good=False, results=[result], worst_status="unknown")
     return OcspChainResult(
         all_good=status == "good",
         results=[
@@ -102,20 +113,26 @@ def ocsp_chain(status: str = "good") -> OcspChainResult:
 
 @pytest.fixture
 def stub_ocsp(monkeypatch):
-    """Replace the live OCSP check; returns a setter for the status it reports."""
-    state = {"status": "good", "calls": []}
+    """Replace the live OCSP check; returns a setter for the status it reports.
+
+    ``set_status(x)`` applies to every chain; ``set_status(device=..., rims=...)``
+    distinguishes the device chain (skip_leaf=True) from the RIM signing chains.
+    """
+    state = {"device": "good", "rims": "good", "calls": []}
 
     def fake(certs, ocsp_url, skip_leaf=True, timeout=None):
         state["calls"].append((len(certs), skip_leaf))
-        status = state["status"]
-        if isinstance(status, Exception):
-            raise status
-        return ocsp_chain(status)
+        return ocsp_chain(state["device"] if skip_leaf else state["rims"])
 
     monkeypatch.setattr("nvidia_pytools.local.verifier.check_cert_chain_ocsp", fake)
 
-    def set_status(status):
-        state["status"] = status
+    def set_status(status=None, *, device=None, rims=None):
+        if status is not None:
+            state["device"] = state["rims"] = status
+        if device is not None:
+            state["device"] = device
+        if rims is not None:
+            state["rims"] = rims
 
     set_status.calls = state["calls"]  # type: ignore[attr-defined]
     return set_status
@@ -130,7 +147,9 @@ class NrasSigner:
     def __init__(self, kid: str = "nv-eat-kid-test"):
         self.kid = kid
         self.key = ec.generate_private_key(ec.SECP384R1())
-        public_jwk = json.loads(jwt.algorithms.ECAlgorithm.to_jwk(self.key.public_key()))
+        public_jwk = json.loads(
+            jwt.algorithms.ECAlgorithm.to_jwk(self.key.public_key())
+        )
         public_jwk.update({"kid": kid, "alg": "ES384", "use": "sig"})
         self.jwks = {"keys": [public_jwk]}
 
