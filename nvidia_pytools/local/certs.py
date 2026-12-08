@@ -99,25 +99,28 @@ def check_cert_expiration(
     certs: List[x509.Certificate],
 ) -> Tuple[bool, Optional[datetime.datetime]]:
     """
-    Check if any certificate in the chain has expired.
+    Check that every certificate in the chain is within its validity period.
 
     Args:
         certs: List of parsed certificates
 
     Returns:
         Tuple of (is_valid, earliest_expiration):
-            - is_valid: True if all certs are currently valid
+            - is_valid: True if every cert's notBefore <= now < notAfter
             - earliest_expiration: The earliest notAfter in the chain
     """
     now = datetime.datetime.now(datetime.timezone.utc)
     min_expiry = None
+    not_yet_valid = False
 
     for cert in certs:
         not_after = cert.not_valid_after_utc
         if min_expiry is None or not_after < min_expiry:
             min_expiry = not_after
+        if cert.not_valid_before_utc > now:
+            not_yet_valid = True
 
-    is_valid = min_expiry is not None and min_expiry > now
+    is_valid = min_expiry is not None and min_expiry > now and not not_yet_valid
     return is_valid, min_expiry
 
 

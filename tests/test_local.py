@@ -14,6 +14,7 @@ import json
 
 import pytest
 from conftest import DRIVER_RIM_ID, VBIOS_RIM_ID
+from cryptography import x509
 
 import nvidia_pytools.local.verifier as verifier_mod
 from nvidia_pytools import (
@@ -566,6 +567,36 @@ class TestDeviceCertificates:
         assert extract_hwmodel(device_certs) == HWMODEL
         assert extract_ueid(device_certs) == UEID
         assert check_cert_expiration(device_certs)[0] is True
+
+    def test_validity_period_covers_both_ends(self):
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from cryptography.hazmat.primitives.hashes import SHA256
+        from cryptography.x509.oid import NameOID
+
+        key = ec.generate_private_key(ec.SECP256R1())
+        now = datetime.datetime.now(datetime.timezone.utc)
+        day = datetime.timedelta(days=1)
+
+        def cert(not_before, not_after):
+            name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "t")])
+            return (
+                x509.CertificateBuilder()
+                .subject_name(name)
+                .issuer_name(name)
+                .public_key(key.public_key())
+                .serial_number(1)
+                .not_valid_before(not_before)
+                .not_valid_after(not_after)
+                .sign(key, SHA256())
+            )
+
+        current = cert(now - day, now + day)
+        expired = cert(now - 2 * day, now - day)
+        future = cert(now + day, now + 2 * day)
+        assert check_cert_expiration([current]) == (True, current.not_valid_after_utc)
+        assert check_cert_expiration([current, expired])[0] is False
+        assert check_cert_expiration([current, future])[0] is False
+        assert check_cert_expiration([]) == (False, None)
 
     def test_fwid_in_certificate_matches_the_report(self, device_certs, report):
         assert extract_fwid(device_certs[0], "HOPPER") == report.opaque_data.fwid
