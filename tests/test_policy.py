@@ -116,7 +116,9 @@ class TestRules:
         p = AttestationPolicy(policy_data=policy(detached={"measres": "fail"}))
         with pytest.raises(PolicyValidationError) as e:
             p.validate_claims(claims)
-        assert str(e.value) == "Detached claim 'measres': expected 'fail', got 'success'"
+        assert (
+            str(e.value) == "Detached claim 'measres': expected 'fail', got 'success'"
+        )
 
     def test_overall_mismatch(self, claims):
         p = AttestationPolicy(
@@ -164,7 +166,9 @@ class TestRules:
         p = AttestationPolicy(
             policy_data=policy(
                 detached={
-                    "x-nvidia-gpu-vbios-rim-cert-chain": {"x-nvidia-cert-status": "valid"}
+                    "x-nvidia-gpu-vbios-rim-cert-chain": {
+                        "x-nvidia-cert-status": "valid"
+                    }
                 }
             )
         )
@@ -193,7 +197,9 @@ class TestRules:
 
 class TestHelper:
     def test_with_policy_data(self, claims):
-        assert validate_gpu_with_policy(claims, policy_data=policy(detached={"secboot": True}))
+        assert validate_gpu_with_policy(
+            claims, policy_data=policy(detached={"secboot": True})
+        )
 
     def test_with_policy_file(self, claims, tmp_path):
         path = tmp_path / "policy.json"
@@ -202,12 +208,18 @@ class TestHelper:
 
     def test_failure_propagates(self, claims):
         with pytest.raises(PolicyValidationError):
-            validate_gpu_with_policy(claims, policy_data=policy(detached={"hwmodel": "GB200"}))
+            validate_gpu_with_policy(
+                claims, policy_data=policy(detached={"hwmodel": "GB200"})
+            )
 
     def test_synthetic_claims(self):
         claims = GpuClaims(
             raw_claims={"measres": "fail", "secboot": False},
             raw_overall_claims={"x-nvidia-overall-att-result": False},
         )
-        with pytest.raises(PolicyValidationError, match="'secboot': expected True, got False"):
-            validate_gpu_with_policy(claims, policy_data=policy(detached={"secboot": True}))
+        with pytest.raises(
+            PolicyValidationError, match="'secboot': expected True, got False"
+        ):
+            validate_gpu_with_policy(
+                claims, policy_data=policy(detached={"secboot": True})
+            )

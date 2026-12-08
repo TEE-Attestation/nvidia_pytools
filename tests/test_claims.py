@@ -9,6 +9,7 @@ import base64
 import json
 
 import pytest
+from conftest import good_gpu_claims
 
 from nvidia_pytools import (
     GpuClaims,
@@ -17,8 +18,6 @@ from nvidia_pytools import (
     extract_overall_claims,
     parse_nras_response,
 )
-
-from conftest import good_gpu_claims
 
 NONCE = "ab" * 32
 
@@ -29,7 +28,9 @@ def unsigned_token(payload: dict) -> str:
 
 
 class TestDecodeJwtPayload:
-    @pytest.mark.parametrize("payload", [{}, {"a": 1}, {"ab": 12}, {"abc": 123}, {"n": "x" * 50}])
+    @pytest.mark.parametrize(
+        "payload", [{}, {"a": 1}, {"ab": 12}, {"abc": 123}, {"n": "x" * 50}]
+    )
     def test_all_base64url_padding_cases(self, payload):
         assert decode_jwt_payload(unsigned_token(payload)) == payload
 
@@ -95,7 +96,11 @@ class TestExtractDetachedClaims:
 
     def test_synthetic_two_gpus(self, signer):
         response = signer.response(
-            NONCE, [good_gpu_claims(ueid="first"), good_gpu_claims(ueid="second", measres="fail")]
+            NONCE,
+            [
+                good_gpu_claims(ueid="first"),
+                good_gpu_claims(ueid="second", measres="fail"),
+            ],
         )
         assert extract_detached_claims(response, 0)["ueid"] == "first"
         second = extract_detached_claims(response, 1)
